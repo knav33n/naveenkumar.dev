@@ -1,4 +1,4 @@
-"""Slack alerts for CloudWatch alarms (via SNS) and short-link visits
+"""Slack alerts for CloudWatch alarms (via SNS) and site visits
 (invoked directly by the views Lambda)."""
 import json
 import os
@@ -180,7 +180,8 @@ def slack_escape(text):
 
 
 def build_visit_message(event):
-    company = slack_escape(event['company'])
+    # Only short-link visits know who the visitor is.
+    who = slack_escape(event.get('company') or 'Someone new')
     opened_at = datetime.fromisoformat(event['opened_at'])
     visitor = {True: 'First visit', False: 'Returning visitor'}.get(event.get('first_visit'), 'Unknown')
     fields = [
@@ -190,15 +191,17 @@ def build_visit_message(event):
     ]
     if event.get('note'):
         fields.append(f'*Note*\n{slack_escape(event["note"])}')
+    blocks = [
+        {'type': 'section', 'text': {'type': 'mrkdwn',
+            'text': f':wave: *{who}* visited naveenkumar.dev'}},
+        {'type': 'section', 'fields': [{'type': 'mrkdwn', 'text': f} for f in fields]},
+    ]
+    if event.get('link_id'):
+        blocks.append({'type': 'context', 'elements': [{'type': 'mrkdwn',
+            'text': f'naveenkumar.dev/r/{event["link_id"]}'}]})
     return {
-        'text': f'{company} visited naveenkumar.dev',
-        'attachments': [{'color': '#3b82f6', 'blocks': [
-            {'type': 'section', 'text': {'type': 'mrkdwn',
-                'text': f':wave: *{company}* visited naveenkumar.dev'}},
-            {'type': 'section', 'fields': [{'type': 'mrkdwn', 'text': f} for f in fields]},
-            {'type': 'context', 'elements': [{'type': 'mrkdwn',
-                'text': f'naveenkumar.dev/r/{event.get("link_id", "?")}'}]},
-        ]}],
+        'text': f'{who} visited naveenkumar.dev',
+        'attachments': [{'color': '#3b82f6', 'blocks': blocks}],
     }
 
 
@@ -221,8 +224,8 @@ def should_notify(old, new):
 
 
 def lambda_handler(event, context):
-    if event.get('type') == 'link_visit':
-        post_to_slack(build_visit_message(event), f'link_visit:{event["company"]}')
+    if event.get('type') in ('link_visit', 'site_visit'):
+        post_to_slack(build_visit_message(event), f'{event["type"]}:{event.get("company", "new visitor")}')
         return
 
     for record in event['Records']:

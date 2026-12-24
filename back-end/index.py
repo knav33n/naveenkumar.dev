@@ -24,6 +24,7 @@ lambda_client = boto3.client('lambda', config=_fast)
 
 NOTIFIER_FUNCTION = os.environ.get('NOTIFIER_FUNCTION')
 LINK_ID = re.compile(r'^[a-z0-9]{4,16}$')  # matches the CloudFront rewrite
+BOT = re.compile(r'bot|crawl|spider|headless|lighthouse|curl|python', re.I)
 
 
 def response(status, body):
@@ -81,26 +82,34 @@ def lookup_link(link_id):
     return item
 
 
-def notify_link_visit(link_id, first_visit, user_agent):
-    link = lookup_link(link_id)
-    if not link or not NOTIFIER_FUNCTION:
+def notify_visit(link_id, first_visit, user_agent):
+    """Known short links always notify; other visits only the first time."""
+    if not NOTIFIER_FUNCTION:
         return
-    company = link.get('company', 'Unknown company')
+    link = lookup_link(link_id) if link_id else None
+    if link:
+        details = {
+            'type': 'link_visit',
+            'company': link.get('company', 'Unknown company'),
+            'note': link.get('note', ''),
+            'link_id': link_id,
+        }
+    elif first_visit and user_agent and not BOT.search(user_agent):
+        details = {'type': 'site_visit'}
+    else:
+        return
     try:
         lambda_client.invoke(
             FunctionName=NOTIFIER_FUNCTION,
             InvocationType='Event',  # async: don't wait on Slack
             Payload=json.dumps({
-                'type': 'link_visit',
-                'company': company,
-                'note': link.get('note', ''),
-                'link_id': link_id,
+                **details,
                 'first_visit': first_visit,
                 'user_agent': user_agent,
                 'opened_at': datetime.now(timezone.utc).isoformat(),
             }).encode(),
         )
-        logger.info('Short link visited: %s', company)
+        logger.info('Visit notification sent: %s', details.get('company', 'new visitor'))
     except Exception:
         logger.warning('Could not send visit notification', exc_info=True)
 
@@ -115,8 +124,7 @@ def lambda_handler(event, context):
         return response(500, 'Something went wrong!')
 
     link_id = (event.get('queryStringParameters') or {}).get('ref')
-    if link_id:
-        notify_link_visit(link_id, first_visit, http.get('userAgent', ''))
+    notify_visit(link_id, first_visit, http.get('userAgent', ''))
 
     try:
         return response(200, count_items())
